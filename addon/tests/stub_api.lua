@@ -20,10 +20,11 @@ api.state = {
   player = { map = 1429, x = 0.421, y = 0.604 },
   quest = nil,      -- { id, title, description, objectives, progress, completion, money, xp,
                     --   choices = { "|Hitem:182:..." }, rewards = { ... } }
-  units = {},       -- unit token -> { guid, name, level, classification, type, reaction, faction }
+  units = { player = { name = "Zephra Quillmane" } },
+                    -- unit token -> { guid, name, level, classification, type, reaction, faction }
   merchant = {},    -- { { link, price, quantity, numAvailable } }
   loot = {},        -- { { link, quantity, sources = { guid, quantity, ... } } }
-  tooltip = { unit = nil, text = nil, owner = nil, item = nil },
+  tooltip = { unit = nil, text = nil, owner = nil, item = nil, kind = nil },
                     --   `item` = { name, link } while an item tooltip is up (api.HoverItem)
   instance = nil,   -- nil outdoors, else { kind = "party", mapID = 36, name = "The Deadmines" }
 }
@@ -204,6 +205,14 @@ function UnitName(token)
   return unit(token) and unit(token).name
 end
 
+function UnitExists(token)
+  return unit(token) ~= nil
+end
+
+function UnitPlayerControlled(token)
+  return unit(token) ~= nil and unit(token).controlled == true
+end
+
 function UnitLevel(token)
   return unit(token) and unit(token).level
 end
@@ -213,7 +222,12 @@ function UnitClassification(token)
 end
 
 function UnitCreatureType(token)
-  return unit(token) and unit(token).creatureType
+  local u = unit(token)
+  if u then return u.creatureType, u.creatureTypeID end
+end
+
+function UnitIsOtherPlayersPet(token)
+  return unit(token) ~= nil and unit(token).othersPet == true
 end
 
 function UnitReaction(_a, token)
@@ -368,7 +382,14 @@ GameTooltipTextLeft1 = { GetText = function() return api.state.tooltip.text end 
 --- one function per data type, called after the client has filled any tooltip of that type.
 api.tooltipPostCalls = {}
 if os.getenv("FDC_TOOLTIP_API") ~= "legacy" then
-  Enum = { TooltipDataType = { Item = 0, Unit = 2, Spell = 5 } }
+  Enum = { TooltipDataType = { Item = 0, Spell = 1, Unit = 2, Corpse = 3, Object = 4 } }
+  --- What the client says it is showing: `kind` when a test gives one, `false` for a tooltip an addon
+  --- wrote itself, else a unit when there is one and a world object when there is not.
+  function GameTooltip:GetTooltipData()
+    local shown = api.state.tooltip
+    if shown.kind == false or not shown.text then return nil end
+    return { type = Enum.TooltipDataType[shown.kind or shown.unit and "Unit" or "Object"] }
+  end
   TooltipDataProcessor = {
     AddTooltipPostCall = function(dataType, fn)
       local list = api.tooltipPostCalls[dataType] or {}

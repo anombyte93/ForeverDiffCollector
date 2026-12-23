@@ -42,7 +42,7 @@ This GitHub package collects data and provides `/fd` links. It does not bundle a
 
 ## Privacy
 
-The addon saves game facts, your realm and client build locally. It does not deliberately record account/character/player names, guilds, chat or mail, and it does not upload anything automatically. Quest text is copied as displayed by the game, so review the file before sharing if it contains personalised text. Upload only the collector file, never your entire WTF folder. Contributions become public game data under the website's data terms.
+The addon saves game facts, your realm and client build locally. It does not deliberately record account/character/player names, guilds, chat or mail, and it does not upload anything automatically. The game writes your character's name into quest text; since version 1.2.0 the addon stores `<name>` in its place. **Versions before 1.2.0 stored that text as it was**, and one save is shared by every character on an account, so a save started with an older version can still hold one of your names. The website does not use quest text from those older saves. If you want a clean file, type `/fdc reset` after updating. Upload only the collector file, never your entire WTF folder. Contributions become public game data under the website's data terms.
 
 ## Updating
 
