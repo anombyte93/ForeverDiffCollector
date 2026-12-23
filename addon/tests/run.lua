@@ -138,6 +138,7 @@ ok(db ~= nil, "the addon created its SavedVariables table")
 if not db then os.exit(1) end
 
 eq(db.version, 1, "db.version")
+eq(db.masked, 2, "db.masked")
 eq(db.realm, "Nostalgia", "db.realm")
 eq(db.build.version, "1.60.1", "db.build.version")
 eq(db.build.build, "69893", "db.build.build")
@@ -268,6 +269,28 @@ eq(v.items[1].quantity, 1, "vendor item quantity")
 eq(v.items[1].numAvailable, -1, "vendor item stock (-1 is unlimited)")
 eq(db.items[85], "Tough Jerky", "the vendor named the item it sells")
 
+-- a creature the client has not been told the name of yet is "Unknown" for a moment
+local azurky = { guid = "Creature-0-0-0-0-275487-0000AAAA01", name = "Unknown", level = 12 }
+api.state.units.target = azurky
+api.FireEvent("PLAYER_TARGET_CHANGED")
+eq(db.npcs[275487].name, nil, "that is not its name")
+eq(db.npcs[275487].level, 12, "and what is known of it is kept")
+azurky.name = "Azurky"
+api.FireEvent("PLAYER_TARGET_CHANGED")
+azurky.name = "Unknown"
+api.FireEvent("PLAYER_TARGET_CHANGED")
+eq(db.npcs[275487].name, "Azurky", "nor does it replace the one it has")
+UNKNOWNOBJECT, azurky.name = "Unbekannt", "Unbekannt"
+api.FireEvent("PLAYER_TARGET_CHANGED")
+eq(db.npcs[275487].name, "Azurky", "in whichever language the client says it")
+api.state.units.npc = { guid = azurky.guid, name = "Unknown" }
+api.state.quest = { id = 9, title = "Q", description = "d", objectives = "o", completion = "c" }
+api.FireEvent("QUEST_DETAIL")
+api.FireEvent("QUEST_COMPLETE")
+eq(db.quests[9].giverName or db.quests[9].enderName, nil, "and it names nobody who gives or ends a quest")
+UNKNOWNOBJECT, db.npcs[275487], db.quests[9] = nil, nil, nil
+api.state.units.target, api.state.units.npc = nil, nil
+
 -- -- loot ------------------------------------------------------------------------------------
 
 local function lootWindow(guid, quantity)
@@ -279,10 +302,25 @@ end
 
 lootWindow("Creature-0-0-0-0-6-0000AAAA01", 2)
 lootWindow("Creature-0-0-0-0-6-0000AAAA02", 1)
-eq(db.loot["Creature:6"][182], 3, "loot quantities add up across corpses")
+eq(db.loot["Creature:6"][182], 2, "a stack of two is one corpse that dropped it")
 eq(db.kills["Creature:6"], 2, "two corpses are two kills")
-lootWindow("Creature-0-0-0-0-6-0000AAAA02", 1)
+for _ = 1, 3 do lootWindow("Creature-0-0-0-0-6-0000AAAA02", 1) end
 eq(db.kills["Creature:6"], 2, "re-opening the same corpse is not another kill")
+eq(db.loot["Creature:6"][182], 2, "nor another drop")
+eq(db.counted, 1, "and the save says that this is how it was counted")
+-- two stacks of one item on a corpse, and one item off two corpses at once
+local two = { link = "|cffffffff|Hitem:182::::::::60:::::|h[Large Candle]|h|r", name = "Large Candle", quantity = 1,
+              sources = { "Creature-0-0-0-0-8-0000AAAA03", 1, "Creature-0-0-0-0-8-0000AAAA04", 5 } }
+api.state.loot = { two, two }
+api.FireEvent("LOOT_OPENED")
+eq(db.loot["Creature:8"][182], 2, "an item is counted once for each corpse in a pile, however many slots it fills")
+eq(db.kills["Creature:8"], 2, "as each of them is")
+-- what appears on a corpse later, such as the leather a knife finds, is counted when it does
+api.state.loot = { { link = "|cffffffff|Hitem:2318::::::::60:::::|h[Light Leather]|h|r", name = "Light Leather",
+                     quantity = 2, sources = { "Creature-0-0-0-0-8-0000AAAA04", 2 } } }
+api.FireEvent("LOOT_OPENED")
+eq(db.loot["Creature:8"][2318], 1, "another item on a corpse already opened is a drop of its own")
+eq(db.kills["Creature:8"], 2, "and no other corpse")
 eq(db.items[182], "Large Candle", "the loot window named what dropped")
 
 -- the collision the typed keys exist for: creature 6 and object 6 are different things, and the
@@ -312,12 +350,17 @@ eq(names, 5000, "item names are capped at 5,000")
 -- -- world objects ----------------------------------------------------------------------------
 
 api.state.player = { map = 1440, x = 0.731, y = 0.609 }
+api.state.units.mouseover = nil                              -- an object is no unit
 api.state.tooltip = { unit = nil, text = "Splintertree Supply Crate", owner = UIParent }
 GameTooltip:Show()
 local o = db.objects["Splintertree Supply Crate"]
-ok(o ~= nil, "a world tooltip recorded the object by name")
-eq(#o.sightings, 1, "the object has one sighting")
-eq(o.sightings[1].map, 1440, "object sighting map")
+if Enum then
+  ok(o ~= nil, "a world tooltip recorded the object by name")
+  eq(#o.sightings, 1, "the object has one sighting")
+  eq(o.sightings[1].map, 1440, "object sighting map")
+else
+  eq(o, nil, "a client that cannot say what a tooltip shows gives no object")
+end
 
 -- a unit tooltip is a creature, not an object; an item tooltip is owned by a button, not the world
 api.state.tooltip = { unit = "Kobold Vermin", text = "Kobold Vermin", owner = UIParent }
@@ -326,7 +369,7 @@ api.state.tooltip = { unit = nil, text = "Tough Jerky", owner = CreateFrame("Fra
 GameTooltip:Show()
 local objects = 0
 for _ in pairs(db.objects) do objects = objects + 1 end
-eq(objects, 1, "only the world object was recorded")
+eq(objects, Enum and 1 or 0, "only the world object was recorded")
 
 -- -- dungeon entrances -------------------------------------------------------------------------
 
@@ -507,6 +550,7 @@ eq(sources, 0, "and nothing is credited with dropping it")
 
 -- Object names are the only free text the file is keyed by, so they stop at five hundred - and an
 -- object already known keeps gaining positions afterwards, which is what the cap must not break.
+api.state.units.mouseover = nil
 for i = 1, 520 do
   api.state.player = { map = 1440, x = 0.1 + i / 10000, y = 0.2 + i / 10000 }
   api.state.tooltip = { unit = nil, text = "Node " .. i, owner = UIParent }
@@ -514,11 +558,11 @@ for i = 1, 520 do
 end
 local objects = 0
 for _ in pairs(db.objects) do objects = objects + 1 end
-eq(objects, 500, "object names are capped at 500")
+eq(objects, Enum and 500 or 0, "object names are capped at 500")
 api.state.player = { map = 1440, x = 0.9, y = 0.9 }
 api.state.tooltip = { unit = nil, text = "Node 1", owner = UIParent }
 GameTooltip:Show()
-eq(#db.objects["Node 1"].sightings, 2, "an object already known still gains positions past the cap")
+eq(#(db.objects["Node 1"] or { sightings = {} }).sightings, Enum and 2 or 0, "an object already known still gains positions past the cap")
 api.state.tooltip = { unit = nil, text = nil, owner = UIParent }
 
 -- Put the stub client back the way the sections above left it. The last section serialises whatever
@@ -547,6 +591,23 @@ corpse(201)
 eq(db.kills["Creature:4242"], 201, "the two-hundred-and-first corpse is counted")
 corpse(1)
 eq(db.kills["Creature:4242"], 202, "the oldest has been forgotten, which is what the bound costs")
+
+-- What an older version counted was stacks, and every opening again. It says who drops what, and no more.
+ForeverDiffCollectorDB = { version = 1, loot = { ["Creature:6"] = { [182] = 41 } }, kills = { ["Creature:6"] = 6 } }
+api.FireEvent("ADDON_LOADED", "ForeverDiffCollector")
+db = ForeverDiffCollectorDB
+eq(db.loot["Creature:6"][182], 0, "a count of an older version is not one")
+eq(db.kills["Creature:6"], nil, "and nor are its kills")
+eq(db.counted, 1, "so that every count in the save is of one kind")
+lootWindow("Creature-0-0-0-0-6-0000AAAA02", 4)
+eq(db.loot["Creature:6"][182], 1, "it is counted from here")
+eq(db.kills["Creature:6"], 1, "with the corpses it came off, which this session has forgotten")
+api.FireEvent("ADDON_LOADED", "ForeverDiffCollector")
+eq(ForeverDiffCollectorDB.loot["Creature:6"][182], 1, "and is kept at the next login")
+api.Slash("/fdc", "reset")
+lootWindow("Creature-0-0-0-0-6-0000AAAA02", 4)
+eq(db.kills["Creature:6"], 1, "after a reset a corpse still lying there is counted with what is on it")
+eq(db.loot["Creature:6"][182], 1, "and never one without the other")
 
 -- A second session reads the file the first one left behind and adds to it, rather than starting
 -- again - and a table a released collector never wrote (`entrances`) is created for it.
@@ -630,6 +691,7 @@ if handle then
   local fixture = loadDB(handle:read("*a"), "the pipeline fixture")
   handle:close()
   if fixture then
+    if not Enum then fixture.objects = {} end          -- nothing says what is an object on this client
     local mine, theirs = renderShape(shapeOf(db), 1), renderShape(shapeOf(fixture), 1)
     if mine ~= theirs then
       failures = failures + 1
@@ -816,13 +878,13 @@ eq(box:GetText(), CONTRIBUTE, "and is not upset by the spaces a paste leaves beh
 
 -- an item the site already has has no gap, so the link is the item's own page
 api.Slash("/fd", itemLink(647, "Destiny"))
-eq(box:GetText(), "https://foreverdiff.gg/items/647",
+eq(box:GetText(), "https://foreverdiff.gg/item=647",
    "an item that needs nothing links to its page rather than to the contribute form")
 
 -- the URL cannot be edited away: whatever is typed over it is put back and re-selected
 box.highlighted = false
 box:SetText("http://not-the-url")
-eq(box:GetText(), "https://foreverdiff.gg/items/647", "typing over the URL restores it")
+eq(box:GetText(), "https://foreverdiff.gg/item=647", "typing over the URL restores it")
 eq(box.highlighted, true, "and re-selects it")
 
 -- the site the link points at is the data file's, so moving the site is a data change
@@ -832,7 +894,7 @@ eq(box:GetText(), "https://staging.example/contribute?type=items&id=25&gap=sourc
    "the site in the data file is the site in the link")
 ForeverDiffData = nil
 api.Slash("/fd", "25")
-eq(box:GetText(), "https://foreverdiff.gg/items/25",
+eq(box:GetText(), "https://foreverdiff.gg/item=25",
    "with no data file at all the link is still a page a player can reach")
 ForeverDiffData = savedData
 

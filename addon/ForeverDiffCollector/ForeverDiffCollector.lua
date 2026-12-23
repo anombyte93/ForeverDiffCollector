@@ -3,8 +3,9 @@
 -- The Forever realm ships no database. Quest text, who gives a quest, where a creature stands, what
 -- a vendor sells and what a corpse drops exist only on screen, so this addon writes down what the
 -- client already told the player and nothing else. It reads no protected information, sends nothing
--- anywhere, and records no account, character or player name: the file it leaves behind holds the
--- realm and the build it was collected on, and game facts.
+-- anywhere, and records no account, character or player name: the client writes the player's own name
+-- into quest text, and it is stored as `<name>` (see "the player's own name"). The file it leaves
+-- behind holds the realm and the build it was collected on, and game facts.
 --
 -- Everything here is event-driven and bounded. There is no OnUpdate handler and no scanning loop:
 -- sightings are capped per entity, a vendor's stock is capped per merchant, and object names - the
@@ -33,8 +34,11 @@ local MAX_OBJECTS = 500
 --- Item names kept, first come. More than this is more items than any character meets in a life,
 --- and the cap is what stops a stream of links nobody asked about from growing the file.
 local MAX_ITEM_NAMES = 5000
---- Corpses remembered this session, so re-opening one loot window is not counted as a second kill.
+--- Corpses remembered this session with what was on them, so that opening one again counts nothing twice.
 local MAX_LOOTED = 200
+--- What a count of loot means: on how many corpses the item was, of the corpses in `kills`. Before this
+--- stamp (`counted`) it was how many of the item there were, added up again at every opening.
+local COUNTING = 1
 
 local objectCount = 0
 local itemNameCount = 0
@@ -78,6 +82,18 @@ local function sourceKey(kind, id)
   return kind .. ":" .. id
 end
 
+--- Whether that is what the client calls anything it has not been told the name of yet.
+local function isUnknown(name)
+  return name == "Unknown" or name == (UNKNOWNOBJECT or "Unknown")
+end
+
+--- What the client calls a unit, or nil while it does not know.
+local function unitName(token)
+  local name = UnitName(token)
+  if isUnknown(name) then return nil end
+  return name
+end
+
 local function round(value)
   return math.floor(value * 10000 + 0.5) / 10000
 end
@@ -107,15 +123,213 @@ local function addSighting(list)
   return true
 end
 
---- True the first time this session a corpse or chest is looted, so kills are counted once.
-local function firstLoot(guid)
-  if looted[guid] then return false end
-  looted[guid] = true
+--- The items a corpse or chest was seen to hold this session, and true the first time it is looted.
+local function lootedBefore(guid)
+  local items = looted[guid]
+  if items then return items, false end
+  items = {}
+  looted[guid] = items
   lootedOrder[#lootedOrder + 1] = guid
   if #lootedOrder > MAX_LOOTED then
     looted[table.remove(lootedOrder, 1)] = nil
   end
+  return items, true
+end
+
+-- -- the player's own name ------------------------------------------------------------------------
+--
+-- The client fills the name in before an addon can read the text, so every string is masked on its way
+-- into the file. A save with `masked = 2` holds nothing else, except where a record says `old`: that
+-- text was written by a version that masked nothing, or left names of one and two letters standing, or
+-- while the client would not say who is playing. The save is shared by every character of the account and
+-- only the one logged in is known, so such a text may still hold another's name. It is masked again at
+-- each login and `old` until it is read again.
+--
+-- A part of a name of one or two letters is masked like any other. But "An" is an ordinary word as well, so
+-- the text it was taken out of may have lost a word that named nobody: it is `old` too.
+
+local MASK = "<name>"
+local MASKED = 2
+--- A part of a name shorter than this is an ordinary word too often for its text to be used without it.
+local MIN_PART = 3
+--- The client's own closed lists, which hold no text.
+local NOT_TEXT = { type = true, classification = true, factionGroup = true }
+--- The name in every way this session has seen it written: as a set, and longest first. In the set, `true`
+--- says that it is one too short to be sure of.
+local nameSet, names = {}, {}
+
+--- How many characters a UTF-8 string has: its bytes, without the ones that continue a character.
+local function letters(text)
+  return select(2, text:gsub("[^\128-\191]", ""))
+end
+
+--- What one of the client's calls says the player is called: the first value and the second.
+local function called(api)
+  if not api then return nil end
+  local worked, first, second = pcall(api, "player")
+  if not worked or type(first) ~= "string" or first == "" or isUnknown(first) then
+    return nil
+  end
+  return first, type(second) == "string" and second or nil
+end
+
+local function plain(text)
+  return type(text) == "string" and text:gsub("[%s%-']", ""):lower() or nil
+end
+
+--- Read the name again. On Forever it is "First Last", and quest text uses the first name alone. Where
+--- a call gives the realm - second, or after a hyphen - that is no part of it. Returns true when there
+--- is something to mask that there was not before.
+local function learnNames()
+  local realm = plain(GetRealmName())
+  local parts, had, whole = {}, #names, ""
+  local function learn(name)
+    if nameSet[name] == nil then
+      nameSet[name] = letters(name) < MIN_PART
+      names[#names + 1] = name
+    end
+  end
+  for _, api in ipairs({ UnitName or false, UnitFullName or false, GetUnitName or false }) do
+    local first, second = called(api)
+    if first then
+      local head, tail = first:match("^(.+)%-(.-)$")
+      if head and plain(tail) == realm then first = head end
+      if second and second ~= "" and plain(second) ~= realm then first = first .. " " .. second end
+      local words = {}
+      for word in first:gmatch("[^%s%-]+") do
+        words[#words + 1] = word
+        parts[#parts + 1] = word
+      end
+      if #first > #whole then whole = first end
+      if #words > 1 then
+        learn(first)
+        learn(table.concat(words, " "))
+        learn(table.concat(words, "-"))
+      end
+    end
+  end
+  if whole ~= "" and not whole:find("[%s%-]") then learn(whole) end
+  for _, part in ipairs(parts) do learn(part) end
+  if #names == had then return false end
+  table.sort(names, function(a, b) return #a > #b end)
   return true
+end
+
+--- Whether a letter or digit stands at `at`: the first byte of a character. Two bytes are a letter of
+--- some European or Middle Eastern script, but for the marks of Latin-1. Longer ones are punctuation, or
+--- a script that puts no space between words, and there a name next to one is still the name.
+local function isLetter(text, at)
+  local byte = text:byte(at)
+  if not byte then return false end
+  if byte < 128 then return text:find("^%w", at) ~= nil end
+  if byte == 195 and (text:byte(at + 1) == 151 or text:byte(at + 1) == 183) then return false end
+  return byte >= 195 and byte <= 223
+end
+
+--- The same of the character that ends just before `at`. The letters of the client's own codes, such as
+--- `|cff00ff00` and `|n`, are not part of a word.
+local function isLetterBefore(text, at)
+  local before = text:sub(math.max(1, at - 10), at - 1)
+  if before == "" or before:find("|c%x%x%x%x%x%x%x%x$") or before:find("|%a$") then return false end
+  local start = at - 1
+  while start > 1 and text:byte(start) >= 128 and text:byte(start) < 192 do start = start - 1 end
+  return isLetter(text, start)
+end
+
+--- `text` with every whole-word use of the player's name replaced, and whether one of them was too short to
+--- be sure it was the name. Anything but a string is handed back.
+local function mask(text)
+  if type(text) ~= "string" then return text, false end
+  local unsure = false
+  for _, name in ipairs(names) do
+    local out, from, at = {}, 1, 1
+    while true do
+      local first, last = text:find(name, at, true)
+      if not first then break end
+      if isLetterBefore(text, first) or isLetter(text, last + 1) then
+        at = first + 1
+      else
+        out[#out + 1] = text:sub(from, first - 1)
+        out[#out + 1] = MASK
+        from, at = last + 1, last + 1
+      end
+    end
+    if from > 1 then
+      text = table.concat(out) .. text:sub(from)
+      unsure = unsure or nameSet[name]
+    end
+  end
+  return text, unsure
+end
+
+--- Write one text of a quest, and say whether it could be masked without a doubt.
+local function put(quest, field, text)
+  local unsure
+  quest[field], unsure = mask(text)
+  local old = quest.old or {}
+  old[field] = (type(text) == "string" and #names == 0) or unsure or nil
+  quest.old = next(old) and old or nil
+end
+
+local function maskTable(t)
+  for key, value in pairs(t) do
+    if type(value) == "table" then
+      maskTable(value)
+    elseif not NOT_TEXT[key] then
+      t[key] = mask(value)
+    end
+  end
+end
+
+--- Mask everything the save already holds. An object's name is its key.
+local function maskSave(d)
+  for _, name in ipairs({ "npcs", "items" }) do maskTable(d[name]) end
+  for _, quest in pairs(d.quests) do
+    local old = quest.old or {}
+    for field, value in pairs(quest) do
+      local text, unsure = mask(value)
+      quest[field] = text
+      if unsure then old[field] = true end
+    end
+    quest.old = next(old) and old or nil
+  end
+  local renamed = {}
+  for name in pairs(d.objects) do
+    if mask(name) ~= name then renamed[#renamed + 1] = name end
+  end
+  for _, name in ipairs(renamed) do
+    d.objects[mask(name)] = d.objects[mask(name)] or d.objects[name]
+    d.objects[name] = nil
+  end
+end
+
+--- "Corpse of Somebody": another player's name, which the world shows as it shows a chest's.
+local function isCorpse(name)
+  local before, after = (CORPSE_TOOLTIP or "Corpse of %s"):match("^(.-)%%s(.*)$")
+  if not before or before .. after == "" then return false end
+  return name:sub(1, #before) == before and (after == "" or name:sub(-#after) == after)
+end
+
+--- Take in a save an older version wrote.
+local function markOld(d)
+  for _, quest in pairs(d.quests) do
+    local old = {}
+    for field, value in pairs(quest) do
+      if type(value) == "string" then old[field] = true end
+    end
+    quest.old = next(old) and old or nil
+  end
+  local corpses = {}
+  for name, object in pairs(d.objects) do
+    object.old = true
+    if isCorpse(name) then corpses[#corpses + 1] = name end
+  end
+  for _, name in ipairs(corpses) do d.objects[name] = nil end
+end
+
+--- Before anything is written, and at login: a name learned now is masked in what is there already.
+local function refreshNames(d)
+  if learnNames() then maskSave(d) end
 end
 
 -- -- the database --------------------------------------------------------------------------------
@@ -127,7 +341,10 @@ end
 local function emptyTables(d)
   d.quests, d.npcs, d.objects, d.vendors, d.loot, d.kills, d.items = {}, {}, {}, {}, {}, {}, {}
   d.entrances = {}
+  d.counted = COUNTING
   objectCount, itemNameCount = 0, 0
+  -- a corpse whose kill was cleared must not go on being one whose drops are known
+  looted, lootedOrder = {}, {}
 end
 
 --- The name the client printed for an item, kept once. Blizzard has shipped builds with the item
@@ -135,7 +352,7 @@ end
 local function nameItem(d, id, name)
   if id and type(name) == "string" and name ~= "" and not d.items[id]
      and itemNameCount < MAX_ITEM_NAMES then
-    d.items[id] = name
+    d.items[id] = mask(name)
     itemNameCount = itemNameCount + 1
   end
 end
@@ -143,13 +360,26 @@ end
 local function ensureDB()
   local d = ForeverDiffCollectorDB
   if type(d) ~= "table" or d.version ~= SCHEMA then
-    d = { version = SCHEMA }
+    d = { version = SCHEMA, masked = MASKED }
     emptyTables(d)
   end
   for _, name in ipairs({ "quests", "npcs", "objects", "vendors", "loot", "kills", "items",
                           "entrances" }) do
     if type(d[name]) ~= "table" then d[name] = {} end
   end
+  if d.masked ~= MASKED then
+    markOld(d)
+    d.masked = MASKED
+  end
+  if d.counted ~= COUNTING then
+    -- which creature had which item stays, with no number beside it
+    for _, from in pairs(d.loot) do
+      for item in pairs(type(from) == "table" and from or {}) do from[item] = 0 end
+    end
+    d.kills = {}
+    d.counted = COUNTING
+  end
+  refreshNames(d)
   local version, build, _date, interface = GetBuildInfo()
   d.build = { version = version, build = build, interface = interface }
   d.realm = GetRealmName()
@@ -204,16 +434,17 @@ end
 function handlers.QUEST_DETAIL()
   local d, id = db(), questID()
   if not d or not id then return end
+  refreshNames(d)
   local q = d.quests[id] or {}
-  q.title = GetTitleText()
-  q.description = GetQuestText()
-  q.objectives = GetObjectiveText()
+  put(q, "title", GetTitleText())
+  put(q, "description", GetQuestText())
+  put(q, "objectives", GetObjectiveText())
   -- The Classic client gives no reliable quest level while the quest frame is open, so none is
   -- recorded: a wrong level is worse than an absent one, which the pipeline fills from its base.
   local kind, giver = guidParts(UnitGUID("npc"))
   if kind then
     q.giver = { type = kind, id = giver }
-    q.giverName = UnitName("npc")
+    put(q, "giverName", unitName("npc"))
   end
   local map, x, y = playerPos()
   if map then q.pos = { map = map, x = x, y = y } end
@@ -229,23 +460,29 @@ end
 function handlers.QUEST_PROGRESS()
   local d, id = db(), questID()
   if not d or not id then return end
+  refreshNames(d)
   local q = d.quests[id] or {}
-  q.progress = GetProgressText()
+  put(q, "progress", GetProgressText())
   d.quests[id] = q
 end
 
 function handlers.QUEST_COMPLETE()
   local d, id = db(), questID()
   if not d or not id then return end
+  refreshNames(d)
   local q = d.quests[id] or {}
-  q.completion = GetRewardText()
+  put(q, "completion", GetRewardText())
   local kind, ender = guidParts(UnitGUID("npc"))
   if kind then
     q.ender = { type = kind, id = ender }
-    q.enderName = UnitName("npc")
+    put(q, "enderName", unitName("npc"))
   end
   d.quests[id] = q
 end
+
+--- What stands wherever its owner is and lives nowhere: by the client's number for the type, which is the
+--- same in every language, and by the English word for a client that gives no number.
+local SUMMONED = { [11] = true, [12] = true, ["Totem"] = true, ["Non-combat Pet"] = true }
 
 --- One creature, as the client describes it while it is targeted or under the mouse.
 local function recordUnit(token)
@@ -253,12 +490,17 @@ local function recordUnit(token)
   if not d then return end
   local kind, id = guidParts(UnitGUID(token))
   if kind ~= "Creature" or not id then return end
+  -- a pet or a totem has its owner's level and side, and may have a name its owner gave it
+  if UnitPlayerControlled and UnitPlayerControlled(token) then return end
+  if UnitIsOtherPlayersPet and UnitIsOtherPlayersPet(token) then return end
+  local creatureType, creatureTypeID = UnitCreatureType(token)
+  if (creatureType and SUMMONED[creatureType]) or (creatureTypeID and SUMMONED[creatureTypeID]) then return end
   local n = d.npcs[id] or { sightings = {} }
   local level = UnitLevel(token)
-  n.name = UnitName(token) or n.name
+  n.name = mask(unitName(token)) or n.name
   n.level = (type(level) == "number" and level > 0) and level or "??"
   n.classification = UnitClassification(token) or n.classification
-  n.type = UnitCreatureType(token) or n.type
+  n.type = creatureType or n.type
   n.reaction = UnitReaction("player", token) or n.reaction
   n.factionGroup = UnitFactionGroup(token) or n.factionGroup
   addSighting(n.sightings)
@@ -295,7 +537,6 @@ end
 function handlers.LOOT_OPENED()
   local d = db()
   if not d then return end
-  local counted = {}
   for slot = 1, (GetNumLootItems() or 0) do
     local link = GetLootSlotLink(slot)
     local itemID = itemIdFromLink(link)
@@ -307,13 +548,13 @@ function handlers.LOOT_OPENED()
       local kind, id = guidParts(sources[i])
       if (kind == "Creature" or kind == "GameObject") and id then
         local key = sourceKey(kind, id)
-        if not counted[sources[i]] then
-          counted[sources[i]] = true
-          if firstLoot(sources[i]) then d.kills[key] = (d.kills[key] or 0) + 1 end
-        end
-        if itemID then
+        local seen, first = lootedBefore(sources[i])
+        if first then d.kills[key] = (d.kills[key] or 0) + 1 end
+        -- once per corpse: not per piece of a stack, per slot, or per time the window is opened
+        if itemID and not seen[itemID] then
+          seen[itemID] = true
           local from = d.loot[key] or {}
-          from[itemID] = (from[itemID] or 0) + (tonumber(sources[i + 1]) or 1)
+          from[itemID] = (from[itemID] or 0) + 1
           d.loot[key] = from
         end
       end
@@ -392,6 +633,7 @@ local function recordEntrance()
 end
 
 function handlers.PLAYER_ENTERING_WORLD()
+  if db() then refreshNames(db()) end
   recordEntrance()
 end
 
@@ -412,17 +654,26 @@ end
 
 --- A tooltip the world owns, showing no unit, is a door, a chest, a herb or a mining node. The
 --- client never says which object id it is, so the name it prints is the key until one is learned.
+--- A creature, a player or a player's corpse is none of those, and nor is what an addon writes into the
+--- tooltip itself. On Forever a player's can answer no unit, so only what the client's own data calls an
+--- object is one: on a client without that data, nothing is.
 local function recordTooltipObject(tooltip)
   local d = db()
   if not d or tooltip:GetUnit() then return end
   if tooltip.GetOwner and tooltip:GetOwner() ~= UIParent then return end
   local line = GameTooltipTextLeft1
   local name = line and line:GetText()
-  if type(name) ~= "string" or name == "" then return end
+  if type(name) ~= "string" or name == "" or isUnknown(name) or isCorpse(name) then return end
+  if UnitExists and UnitExists("mouseover") then return end
+  local shown = tooltip.GetTooltipData and tooltip:GetTooltipData()
+  local object = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Object
+  if not object or not shown or shown.type ~= object then return end
+  name = mask(name)
   local known = d.objects[name]
   if not known and objectCount >= MAX_OBJECTS then return end
   local o = known or { sightings = {} }
   if not addSighting(o.sightings) and not known then return end
+  o.old = nil
   if not known then objectCount = objectCount + 1 end
   d.objects[name] = o
 end
@@ -531,7 +782,7 @@ local function urlFor(itemID)
   if row and type(row.gap) == "string" then
     return string.format("%s/contribute?type=items&id=%d&gap=%s", site, itemID, row.gap)
   end
-  return string.format("%s/items/%d", site, itemID)
+  return string.format("%s/item=%d", site, itemID)
 end
 
 --- The second line: what is missing, how much the site already knows, and how to get the link.

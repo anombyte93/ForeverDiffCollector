@@ -2,7 +2,7 @@
 ## Title: ForeverDiff Collector
 ## Notes: Records quest text, NPC and object locations, vendors and loot for foreverdiff (opt-in upload).
 ## Author: ForeverDiff
-## Version: 1.0.0
+## Version: 1.2.0
 ## SavedVariables: ForeverDiffCollectorDB
 
 # The table of items ForeverDiff still needs a contribution for, written by `wfd build` and put

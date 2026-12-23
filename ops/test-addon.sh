@@ -8,6 +8,7 @@ if [ -z "$LUA" ]; then
 fi
 for api in modern legacy; do
   FDC_TOOLTIP_API="$api" "$LUA" addon/tests/run.lua "$@"
+  FDC_TOOLTIP_API="$api" "$LUA" addon/tests/privacy.lua
 done
 "$LUA" addon/tests/safety.lua
 "$LUA" addon/tests/load.lua

@@ -4,6 +4,7 @@ ForeverDiffCollectorDB = {
 		["interface"] = 16001,
 		["version"] = "1.60.1",
 	},
+	["counted"] = 1,
 	["entrances"] = {
 		[36] = {
 			["exit"] = true,
@@ -20,17 +21,18 @@ ForeverDiffCollectorDB = {
 		[647] = "Destiny",
 	},
 	["kills"] = {
-		["Creature:6"] = 6,
-		["GameObject:31"] = 5,
+		["Creature:6"] = 24,
+		["GameObject:31"] = 25,
 	},
 	["loot"] = {
 		["Creature:6"] = {
-			[182] = 3,
+			[182] = 12,
 		},
 		["GameObject:31"] = {
-			[647] = 1,
+			[647] = 5,
 		},
 	},
+	["masked"] = 2,
 	["npcs"] = {
 		[6] = {
 			["classification"] = "normal",
